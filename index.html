@@ -420,33 +420,14 @@ footer { margin-top: 56px; font-family: var(--font-mono); font-size: 12px; color
   <div class="inner">
     <p class="label">Study Notes</p>
     <h2>학업 노트</h2>
-    <p class="studyintro">공부한 내용을 직접 정리해 남기는 기록 공간입니다.</p>
+    <p class="studyintro">공부한 내용을 직접 정리해 남기는 기록 공간입니다. 누구나 읽을 수 있어요.</p>
     <div class="study-tools">
       <div class="sfilters" id="s-filters" role="group" aria-label="분류 필터"></div>
       <div class="s-actions">
         <input id="s-search" type="search" placeholder="노트 검색" aria-label="노트 검색">
-        <button class="btn small" id="s-new" type="button" hidden>새 노트 쓰기</button>
-        <button class="btn small outline" id="s-export" type="button" hidden>백업 (.md)</button>
+        <a class="btn small" id="s-new" href="https://github.com/kings12430-glitch/homepage/issues/new" target="_blank" rel="noopener" hidden>새 노트 쓰기</a>
       </div>
     </div>
-    <form class="editor" id="s-editor" hidden>
-      <div class="frow">
-        <div class="field"><label for="s-title">제목</label><input id="s-title" type="text" maxlength="120" autocomplete="off"></div>
-        <div class="field"><label for="s-subject">분류 (과목·주제)</label><input id="s-subject" type="text" maxlength="40" list="s-subjects" autocomplete="off"></div>
-      </div>
-      <datalist id="s-subjects">
-        <option value="고분자화학"></option><option value="일반생물학"></option><option value="생화학"></option><option value="공업수학"></option>
-        <option value="분자분광학"></option><option value="무기화학"></option><option value="기초생물학"></option><option value="동물생리학"></option>
-        <option value="식생과 분진"></option><option value="약물학"></option><option value="유전"></option>
-        <option value="표적치료"></option><option value="유전자 분석"></option><option value="단백질 분석"></option><option value="효소"></option>
-      </datalist>
-      <div class="field"><label for="s-body">내용</label><textarea id="s-body" maxlength="20000"></textarea></div>
-      <div class="fbar">
-        <button class="btn small" id="s-save" type="submit">저장</button>
-        <button class="btn small outline" id="s-cancel" type="button">취소</button>
-        <span class="fmsg" id="s-formmsg" role="status"></span>
-      </div>
-    </form>
     <p class="s-status" id="s-status" role="status">노트를 불러오는 중입니다.</p>
     <div class="posts" id="s-posts"></div>
   </div>
@@ -571,22 +552,17 @@ footer { margin-top: 56px; font-family: var(--font-mono); font-size: 12px; color
 
 <script>
 (function () {
-  /* 학업 노트: 작성과 삭제는 페이지 주인만, 읽기는 로그인한 사람 */
+  /* 학업 노트: GitHub 저장소의 Issues를 노트로 불러와 보여 줍니다. 쓰기는 GitHub에서. */
+  var OWNER = 'kings12430-glitch';
+  var REPO = 'homepage';
+  var API = 'https://api.github.com/repos/' + OWNER + '/' + REPO + '/issues?state=open&creator=' + OWNER + '&per_page=100&sort=created&direction=desc';
+  var CACHE_KEY = 'study-notes-cache-v1';
   var statusEl = document.getElementById('s-status');
   var postsEl = document.getElementById('s-posts');
   var filtersEl = document.getElementById('s-filters');
   var searchEl = document.getElementById('s-search');
   var newBtn = document.getElementById('s-new');
-  var exportBtn = document.getElementById('s-export');
-  var form = document.getElementById('s-editor');
-  var fTitle = document.getElementById('s-title');
-  var fSubject = document.getElementById('s-subject');
-  var fBody = document.getElementById('s-body');
-  var saveBtn = document.getElementById('s-save');
-  var cancelBtn = document.getElementById('s-cancel');
-  var formMsg = document.getElementById('s-formmsg');
-  var DRAFT_KEY = 'study-draft-v1';
-  var state = { posts: [], loaded: false, subject: '', open: {}, editId: null, owner: false, db: null, dl: null };
+  var state = { posts: [], loaded: false, subject: '', open: {} };
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -595,120 +571,65 @@ footer { margin-top: 56px; font-family: var(--font-mono); font-size: 12px; color
     return e;
   }
   function pad(n) { return n < 10 ? '0' + n : '' + n; }
-  function fmt(ms) {
-    var d = new Date(ms);
+  function fmt(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
     return d.getFullYear() + '.' + pad(d.getMonth() + 1) + '.' + pad(d.getDate());
   }
   function setStatus(t) { statusEl.textContent = t; }
 
-  /* 임시 저장 (이 브라우저에만 남는 편의 기능) */
-  function readDraft() { try { var s = localStorage.getItem(DRAFT_KEY); return s ? JSON.parse(s) : null; } catch (e) { return null; } }
-  function clearDraft() { try { localStorage.removeItem(DRAFT_KEY); } catch (e) {} }
-  function writeDraft() {
-    if (state.editId) return;
-    try {
-      var d = { title: fTitle.value, subject: fSubject.value, body: fBody.value };
-      if (!d.title && !d.subject && !d.body) localStorage.removeItem(DRAFT_KEY);
-      else localStorage.setItem(DRAFT_KEY, JSON.stringify(d));
-    } catch (e) {}
+  /* 글쓰기 버튼은 주소 끝에 #write 를 붙여 연 브라우저에서만 보입니다 */
+  try {
+    if (location.hash === '#write') localStorage.setItem('study-writer', '1');
+    if (localStorage.getItem('study-writer') === '1') newBtn.hidden = false;
+  } catch (e) {
+    if (location.hash === '#write') newBtn.hidden = false;
   }
-  var draftTimer = null;
-  form.addEventListener('input', function () { clearTimeout(draftTimer); draftTimer = setTimeout(writeDraft, 400); });
 
-  function openEditor(post) {
-    state.editId = post ? post.id : null;
-    var d = post ? { title: post.title, subject: post.subject, body: post.body } : (readDraft() || { title: '', subject: '', body: '' });
-    fTitle.value = d.title || '';
-    fSubject.value = d.subject || '';
-    fBody.value = d.body || '';
-    formMsg.textContent = '';
-    saveBtn.textContent = post ? '수정 저장' : '저장';
-    form.hidden = false;
-    form.scrollIntoView({ block: 'start' });
-    fTitle.focus();
-  }
-  function closeEditor() { form.hidden = true; state.editId = null; }
-
-  form.addEventListener('submit', async function (e) {
-    e.preventDefault();
-    var title = fTitle.value.trim();
-    var body = fBody.value.trim();
-    var subject = fSubject.value.trim();
-    if (!title || !body) { formMsg.textContent = '제목과 내용을 입력해 주세요.'; return; }
-    saveBtn.disabled = true;
-    formMsg.textContent = '저장하는 중…';
-    var now = Date.now();
-    try {
-      if (state.editId) {
-        await state.db.collection('posts').doc(state.editId).update({ title: title, subject: subject, body: body, updatedAt: now });
-      } else {
-        await state.db.collection('posts').add({ title: title, subject: subject, body: body, createdAt: now, updatedAt: now });
-        clearDraft();
-      }
-      closeEditor();
-    } catch (err) {
-      formMsg.textContent = (err && err.code === 'quota_exceeded')
-        ? '저장 공간이 가득 찼습니다. 오래된 노트를 지운 뒤 다시 시도해 주세요.'
-        : '저장하지 못했습니다. 잠시 후 다시 시도해 주세요.';
+  function parse(issue) {
+    var title = String(issue.title || '');
+    var subject = '';
+    var m = title.match(/^\[([^\]]{1,40})\]\s*(.*)$/);
+    if (m) { subject = m[1].trim(); title = m[2].trim() || title; }
+    else if (issue.labels && issue.labels.length) {
+      var l = issue.labels[0];
+      subject = String(typeof l === 'string' ? l : (l && l.name) || '');
     }
-    saveBtn.disabled = false;
-  });
-  cancelBtn.addEventListener('click', closeEditor);
-
-  async function removePost(id) {
-    try { await state.db.collection('posts').doc(id).delete(); }
-    catch (e) { setStatus('삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.'); }
+    return { id: String(issue.number), title: title, subject: subject, body: String(issue.body || '').replace(/\r\n/g, '\n'), createdAt: issue.created_at, updatedAt: issue.updated_at };
   }
 
   function buildPost(p) {
     var open = !!state.open[p.id];
     var art = el('article', 'post');
     var meta = el('div', 'pmeta');
-    meta.appendChild(el('time', null, p.createdAt ? fmt(p.createdAt) : ''));
+    meta.appendChild(el('time', null, fmt(p.createdAt)));
     if (p.subject) meta.appendChild(el('span', 'chip', p.subject));
-    if (p.updatedAt && p.createdAt && p.updatedAt - p.createdAt > 60000) meta.appendChild(el('span', null, '수정됨 ' + fmt(p.updatedAt)));
+    if (p.updatedAt && p.createdAt && new Date(p.updatedAt) - new Date(p.createdAt) > 3600000) meta.appendChild(el('span', null, '수정됨 ' + fmt(p.updatedAt)));
     art.appendChild(meta);
     art.appendChild(el('h3', null, p.title));
 
     var flat = p.body.replace(/\s+/g, ' ');
     var ex = el('p', 'pex', flat.length > 140 ? flat.slice(0, 140) + '…' : flat);
     var full = el('div', 'pbody', p.body);
-    ex.hidden = open;
+    var hasBody = p.body.trim().length > 0;
+    ex.hidden = open || !hasBody;
     full.hidden = !open;
     art.appendChild(ex);
     art.appendChild(full);
 
-    var acts = el('div', 'pacts');
-    var more = el('button', 'linkbtn', open ? '접기' : '전체 보기');
-    more.type = 'button';
-    more.addEventListener('click', function () {
-      state.open[p.id] = !state.open[p.id];
-      var o = state.open[p.id];
-      ex.hidden = o; full.hidden = !o;
-      more.textContent = o ? '접기' : '전체 보기';
-    });
-    acts.appendChild(more);
-
-    if (state.owner) {
-      var edit = el('button', 'linkbtn', '수정');
-      edit.type = 'button';
-      edit.addEventListener('click', function () { openEditor(p); });
-      acts.appendChild(edit);
-
-      var del = el('button', 'linkbtn danger', '삭제');
-      del.type = 'button';
-      var armed = false, t = null;
-      del.addEventListener('click', function () {
-        if (!armed) {
-          armed = true; del.textContent = '정말 삭제';
-          t = setTimeout(function () { armed = false; del.textContent = '삭제'; }, 4000);
-        } else {
-          clearTimeout(t); removePost(p.id);
-        }
+    if (hasBody) {
+      var acts = el('div', 'pacts');
+      var more = el('button', 'linkbtn', open ? '접기' : '전체 보기');
+      more.type = 'button';
+      more.addEventListener('click', function () {
+        state.open[p.id] = !state.open[p.id];
+        var o = state.open[p.id];
+        ex.hidden = o; full.hidden = !o;
+        more.textContent = o ? '접기' : '전체 보기';
       });
-      acts.appendChild(del);
+      acts.appendChild(more);
+      art.appendChild(acts);
     }
-    art.appendChild(acts);
     return art;
   }
 
@@ -732,10 +653,7 @@ footer { margin-top: 56px; font-family: var(--font-mono); font-size: 12px; color
     if (!state.loaded) return;
     renderFilters();
     postsEl.textContent = '';
-    if (!state.posts.length) {
-      setStatus(state.owner ? '아직 노트가 없습니다. “새 노트 쓰기”로 첫 노트를 남겨 보세요.' : '아직 올라온 노트가 없습니다.');
-      return;
-    }
+    if (!state.posts.length) { setStatus('아직 올라온 노트가 없습니다.'); return; }
     var q = searchEl.value.trim().toLowerCase();
     var list = state.posts.filter(function (p) {
       if (state.subject && p.subject !== state.subject) return false;
@@ -746,61 +664,38 @@ footer { margin-top: 56px; font-family: var(--font-mono); font-size: 12px; color
   }
   searchEl.addEventListener('input', render);
 
-  newBtn.addEventListener('click', function () { openEditor(null); });
-  exportBtn.addEventListener('click', async function () {
-    if (!state.posts.length) { setStatus('백업할 노트가 없습니다.'); return; }
-    var md = '# 학업 노트\n\n';
-    state.posts.forEach(function (p) {
-      md += '## ' + p.title + '\n\n';
-      md += '- 분류: ' + (p.subject || '없음') + '\n';
-      md += '- 작성일: ' + (p.createdAt ? fmt(p.createdAt) : '') + '\n\n';
-      md += p.body + '\n\n---\n\n';
-    });
-    var now = new Date();
-    var stamp = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate());
-    try { await state.dl.save({ filename: 'study-notes-' + stamp + '.md', data: md }); }
-    catch (e) { if (!e || e.code !== 'declined') setStatus('파일을 저장하지 못했습니다.'); }
-  });
-
-  function showUnavailable() {
-    setStatus('학업 노트는 준비 중입니다.');
+  function accept(data) {
+    state.posts = data.filter(function (i) { return !i.pull_request; }).map(parse);
+    state.loaded = true;
+    render();
   }
 
-  async function init() {
-    var c = window.claude;
-    if (!c || !c.use) { showUnavailable(); return; }
-    var db = null, user = null, dl = null;
-    try { db = await c.use('db'); } catch (e) {}
-    if (!db) { showUnavailable(); return; }
-    try { user = await c.use('user'); } catch (e) {}
-    try { state.owner = user ? ((await user.isOwner()) || (await user.canEdit())) : false; } catch (e) { state.owner = false; }
-    if (!state.owner) {
-      var intro = document.querySelector('.studyintro');
-      if (intro) intro.textContent = '공부한 내용을 정리한 기록입니다. 글쓰기는 페이지 주인이 claude.ai에 로그인한 상태에서만 할 수 있어요.';
-    }
-    try { dl = await c.use('downloads'); } catch (e) {}
-    state.db = db;
-    state.dl = dl;
-    newBtn.hidden = !state.owner;
-    exportBtn.hidden = !(state.owner && dl);
-
-    var timer = setTimeout(function () {
-      if (!state.loaded) setStatus('노트를 아직 불러오지 못했습니다. 잠시 후 다시 확인해 주세요.');
-    }, 10000);
-    db.collection('posts').orderBy('createdAt', 'desc').onSnapshot(function (snap) {
-      clearTimeout(timer);
-      state.posts = snap.docs.map(function (d) {
-        var v = d.data() || {};
-        return { id: d.id, title: String(v.title || ''), subject: String(v.subject || ''), body: String(v.body || ''), createdAt: Number(v.createdAt) || 0, updatedAt: Number(v.updatedAt) || 0 };
-      });
-      state.loaded = true;
-      render();
-    }, function () {
-      clearTimeout(timer);
-      setStatus('노트를 불러오지 못했습니다.');
-    });
+  function readCache() {
+    try {
+      var c = JSON.parse(sessionStorage.getItem(CACHE_KEY) || 'null');
+      if (c && Date.now() - c.t < 5 * 60 * 1000 && Array.isArray(c.d)) return c.d;
+    } catch (e) {}
+    return null;
   }
-  init();
+  function writeCache(d) { try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), d: d })); } catch (e) {} }
+
+  var cached = readCache();
+  if (cached) { accept(cached); return; }
+
+  fetch(API, { headers: { 'Accept': 'application/vnd.github+json' } })
+    .then(function (r) {
+      if (r.status === 403 || r.status === 429) throw new Error('rate');
+      if (r.status === 404) throw new Error('notfound');
+      if (!r.ok) throw new Error('http');
+      return r.json();
+    })
+    .then(function (data) { writeCache(data); accept(data); })
+    .catch(function (e) {
+      var msg = '노트를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.';
+      if (e && e.message === 'rate') msg = '잠시 요청이 많아 노트를 불러오지 못했습니다. 한 시간쯤 뒤에 다시 열어 주세요.';
+      if (e && e.message === 'notfound') msg = '노트 저장소를 찾을 수 없습니다. 저장소가 공개(Public)인지 확인해 주세요.';
+      setStatus(msg);
+    });
 })();
 </script>
 </body>
